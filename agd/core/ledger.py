@@ -2,8 +2,11 @@
 
 Units form a forest (sentence -> document -> account -> campaign). A unit either holds
 evidence items (a leaf) or child units (an internal node), never both. Child values are
-multiplied only when EVERY child edge of the parent is explicitly declared independent;
-otherwise the arithmetic mean is used, which is valid under arbitrary dependence.
+multiplied only when EVERY child edge of the parent is explicitly declared independent AND
+no contributing evidence item below the parent (recursively) has ``p_mode == "marginal"``;
+otherwise the arithmetic mean is used, which is valid under arbitrary dependence. Marginal
+conformal e-values share one calibration draw, so their product is not an e-value (spec 5.3).
+Abstained items contribute nothing and therefore never force the downgrade.
 """
 
 from __future__ import annotations
@@ -48,29 +51,36 @@ class EvidenceLedger:
         Iterative post-order evaluation, so arbitrarily deep chains are safe.
         """
         values: dict[str, float | None] = {}
+        marginal: dict[str, bool] = {}  # any contributing marginal item at or below the unit
         stack: list[tuple[str, bool]] = [(unit_id, False)]
         while stack:
             unit, expanded = stack.pop()
             edges = self._children.get(unit)
             if not edges:
                 values[unit] = self._leaf_value(unit)
+                marginal[unit] = any(
+                    it.p_mode == "marginal" for it in self._usable_items(unit)
+                )
             elif not expanded:
                 stack.append((unit, True))
                 stack.extend((child, False) for child, _ in edges)
             else:
                 available = [v for child, _ in edges if (v := values[child]) is not None]
+                marginal[unit] = any(marginal[child] for child, _ in edges)
                 if not available:
                     values[unit] = None
-                elif all(independent for _, independent in edges):
+                elif all(independent for _, independent in edges) and not marginal[unit]:
                     values[unit] = combine_product(available)
                 else:
                     values[unit] = combine_mean(available)
         return values[unit_id]
 
     def independence_assumptions(self, unit_id: str) -> list[tuple[str, str]]:
-        """Independent (parent, child) edges in the subtree of `unit_id`.
+        """Declared-independent (parent, child) edges in the subtree of `unit_id`.
 
-        Parent-first traversal, children in insertion order.
+        Lists the assumptions as declared via `add_child`, even where `unit_e_value` fell back
+        to the mean (e.g. because marginal e-values sit below the edge). Parent-first
+        traversal, children in insertion order.
         """
         result: list[tuple[str, str]] = []
         stack: list[str] = [unit_id]
@@ -81,10 +91,13 @@ class EvidenceLedger:
             stack.extend(child for child, _ in reversed(edges))
         return result
 
-    def _leaf_value(self, unit_id: str) -> float | None:
-        usable = [
-            it.e_value
+    def _usable_items(self, unit_id: str) -> list[EvidenceItem]:
+        return [
+            it
             for it in self._items.get(unit_id, [])
             if it.abstained is None and it.e_value is not None
         ]
+
+    def _leaf_value(self, unit_id: str) -> float | None:
+        usable = [it.e_value for it in self._usable_items(unit_id)]
         return combine_mean(usable) if usable else None

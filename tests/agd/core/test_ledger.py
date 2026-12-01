@@ -193,3 +193,71 @@ def test_deep_chain_does_not_hit_recursion_limit():
         led2.add_child(f"u{i}", f"u{i + 1}", independent=True)
     assert len(led2.independence_assumptions("u0")) == n
     assert led2.unit_e_value("u0") == 2.0
+
+
+# ---- Ruling 17: marginal e-values are never multiplied ---------------------------------------
+
+
+def moded(e, p_mode, abstained=None):
+    it = item(e, abstained)
+    return it.model_copy(update={"p_mode": p_mode})
+
+
+def test_p_mode_defaults_to_none_and_is_validated():
+    assert item(2.0).p_mode is None
+    assert moded(2.0, "marginal").p_mode == "marginal"
+    with pytest.raises(ValueError):
+        EvidenceItem(expert_id="x", expert_version="1", domain="d", raw_score=0.0,
+                     p_value=None, e_value=1.0, abstained=None, p_mode="bogus")
+
+
+def test_marginal_items_downgrade_independent_product_to_mean():
+    led = EvidenceLedger()
+    for i, e in enumerate([3.0, 5.0]):
+        led.add_item(f"d{i}", moded(e, "marginal"))
+        led.add_child("campaign", f"d{i}", independent=True)
+    assert led.unit_e_value("campaign") == 4.0
+    # the declared assumptions are still listed, even though they were not used
+    assert led.independence_assumptions("campaign") == [("campaign", "d0"), ("campaign", "d1")]
+
+
+def test_one_marginal_item_anywhere_below_downgrades():
+    led = EvidenceLedger()
+    led.add_item("d0", moded(3.0, "conditional"))
+    led.add_item("d1", moded(5.0, None))
+    led.add_item("d1", moded(5.0, "marginal"))
+    for d in ("d0", "d1"):
+        led.add_child("campaign", d, independent=True)
+    assert led.unit_e_value("campaign") == 4.0
+
+
+def test_conditional_and_unmarked_items_still_multiply():
+    led = EvidenceLedger()
+    led.add_item("d0", moded(3.0, "conditional"))
+    led.add_item("d1", moded(5.0, None))
+    for d in ("d0", "d1"):
+        led.add_child("campaign", d, independent=True)
+    assert led.unit_e_value("campaign") == 15.0
+
+
+def test_marginal_downgrade_propagates_to_ancestors():
+    led = EvidenceLedger()
+    led.add_item("s0", moded(3.0, "marginal"))
+    led.add_item("s1", moded(5.0, "conditional"))
+    led.add_child("doc", "s0", independent=True)
+    led.add_child("doc", "s1", independent=True)
+    led.add_item("doc2", moded(2.0, "conditional"))
+    led.add_child("account", "doc", independent=True)
+    led.add_child("account", "doc2", independent=True)
+    assert led.unit_e_value("doc") == 4.0
+    assert led.unit_e_value("account") == 3.0  # mean(4, 2), not 4 * 2
+
+
+def test_abstained_marginal_item_does_not_contribute_or_downgrade():
+    led = EvidenceLedger()
+    led.add_item("d0", moded(3.0, "conditional"))
+    led.add_item("d0", moded(None, "marginal", AbstainReason.TOO_SHORT))
+    led.add_item("d1", moded(5.0, "conditional"))
+    for d in ("d0", "d1"):
+        led.add_child("campaign", d, independent=True)
+    assert led.unit_e_value("campaign") == 15.0

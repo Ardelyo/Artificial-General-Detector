@@ -66,6 +66,11 @@ class EvidenceItem(BaseModel):
     abstained: AbstainReason | None
     features: dict[str, float] = Field(default_factory=dict)
     segments: list[Segment] = Field(default_factory=list)
+    # How p_value was computed. "marginal" conformal p-values (and their e-values) are valid
+    # only marginally over the calibration draw, so the ledger never multiplies them; only
+    # calibration-conditional e-values may be multiplied (spec 5.3). None = not declared, the
+    # caller is responsible for the independence claim.
+    p_mode: Literal["marginal", "conditional"] | None = None
 
 
 class Band(str, Enum):
