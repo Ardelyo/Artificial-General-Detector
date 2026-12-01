@@ -4,200 +4,163 @@
 
 <img src="docs/agd_logo.png" alt="AGD Logo" width="120"/>
 
-**Multi-modal forensic framework for identifying AI-generated content.**  
-Text · Image · Audio · Video — 27 independent detection techniques, full interpretability.
+**An evidence engine for judging whether content is machine-generated.**  
+Calibrated against a frozen human corpus. It reports evidence, not verdicts.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.9%2B-black?style=flat-square&logo=python&logoColor=white)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Orchestrated-black?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-black?style=flat-square&logo=python&logoColor=white)](https://python.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Gateway-black?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Made in Indonesia](https://img.shields.io/badge/Made%20in-Indonesia-cc0001?style=flat-square)](https://github.com/Ardelyo)
-
-<a href="https://www.producthunt.com/posts/artificial-general-detector?utm_source=badge-featured&utm_medium=badge&utm_souce=badge-artificial-general-detector" target="_blank">
-  <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=000000&theme=dark" alt="Artificial General Detector on Product Hunt" width="220"/>
-</a>
 
 </div>
 
 ---
 
+## Status: AGD 3.0 is under re-evaluation
+
+AGD 3.0 (`3.0.0a0`) is an alpha rebuild. **It has no measured accuracy yet.** The earlier
+AGD 2.x benchmark numbers were produced by tools that silently substituted placeholder data
+and tuned thresholds on the test set, so they were withdrawn. See
+[the audit](docs/reports/AGD_Audit_and_General_Detector_Concept.md) (sections 3.2 to 3.4 and
+3.11). Any future number will come from `python -m agd.eval` on a labelled, hash-pinned
+manifest, and will be published together with its report file.
+
+What exists today:
+
+- Ingest with streaming size limits and magic-byte sniffing.
+- Human-null calibration, e-values, an evidence ledger, abstention, and the report builder.
+- A FastAPI gateway and the evaluation harness (`python -m agd.eval`).
+- One **experimental** heuristic text expert. Its accuracy is unmeasured.
+
+What is planned and does **not** exist yet: the provenance and watermark router, modern text,
+image, speech and video experts, the orchestrator, and the context tier.
+
+---
+
 ## Overview
 
-AGD is an open-source forensic detection engine that identifies AI-generated content through an ensemble of **27 independent techniques** across four modalities. Unlike single-model classifiers that produce an opaque probability score, AGD generates a full **anomaly map** — each technique returns a named, interpretable signal so human auditors understand *why* content is flagged, not merely *that* it is.
+AGD 3.0 is an **evidence engine**, not an "AI or human" classifier. Each detector score is
+converted to a conformal p-value against a frozen human corpus, then to an e-value. **Provided
+the human content being judged is exchangeable with that frozen human corpus** (same population
+and domain, same text normalization, same expert version, same minimum length), this keeps the
+false-accusation rate at or below the chosen level alpha, however good or bad the detector is.
+The guarantee is marginal (on average over the draw of the calibration corpus) and does not
+hold for content from a population the corpus does not represent. A better detector only adds
+power. Evidence from many units is combined in a ledger. The ledger never multiplies e-values
+marked as marginal (which is what the gateway produces today); it averages them instead.
 
-The system is built on a principle of adversarial resilience: an evasion technique that defeats one detector leaves 26 others active.
+**Calibration size limits what one item can show.** With n calibration items the smallest
+conformal p-value is 1/(n+1), so a single item can reach at most E = e(1/(n+1)): about 6.9 for
+n = 200 and 20.8 for n = 1000. `ELEVATED` (E >= 4) needs n >= 83, `AI_EVIDENCE` at the default
+alpha_triage = 0.01 needs n >= 8111, and `STRONG_AI_EVIDENCE` is never reached by a single item;
+it requires accumulation across units. Every report that uses a calibration states its maximum
+attainable single-item E in `limitations`, and `python -m agd.eval run` warns when
+`AI_EVIDENCE` is unreachable. Reported e-values are capped at 1e300 (a larger combined value is
+reported as 1e300).
 
-<p align="center">
-  <img src="docs/figures/detection_pipeline.png" alt="AGD Detection Pipeline" width="720"/>
-  <br/>
-  <sub>Figure 1. AGD multi-modal detection pipeline</sub>
-</p>
+Results are reported as one of five bands:
+
+| Band | Meaning |
+|------|---------|
+| `STRONG_AI_EVIDENCE` | E >= 1/alpha_decision (default 10^4). Enough for a process that affects people, still with human review. |
+| `AI_EVIDENCE` | E >= 1/alpha_triage (default 10^2). Enough for triage or moderation. Needs a calibration of n >= 8111 for a single item. |
+| `ELEVATED` | E >= 4. A signal worth a review. **Not** evidence. |
+| `NO_EVIDENCE` | E < 4. No evidence found at this level. **Not** a statement that the content is human. |
+| `ABSTAINED` | The system declines to judge, with a stated reason (uncalibrated domain, input too short, out of distribution). |
+
+AGD **never certifies content as human-made without verified provenance.** A low score is
+`NO_EVIDENCE`, nothing more. A domain with no frozen calibration abstains instead of falling
+back silently. The full design is in
+[the AGD 3.0 spec](docs/superpowers/specs/2026-12-01-agd-3-system-design.md).
 
 ---
 
 ## Architecture
 
-The Orchestrator API routes input by MIME type to specialized sub-modules. Each module runs its technique suite independently, then returns per-technique scores to a weighted ensemble layer that produces the master score and confidence calibration.
+Layers marked **[exists]** are in this repository. Layers marked **[planned]** are specified in
+the spec but not built.
 
 ```
-Input (Text / Image / Audio / Video)
-          │
-          ▼
-  ┌───────────────────┐
-  │   Orchestrator    │   FastAPI gateway, MIME routing
-  └────────┬──────────┘
-           │
-   ┌───────┼───────────────┬──────────┐
-   ▼       ▼               ▼          ▼
-agd-text  agd-image    agd-audio  agd-video
-12 tech   15 tech       4 tech     4 tech
-   │       │               │          │
-   └───────┴───────────────┴──────────┘
-                     │
-          ┌──────────▼──────────┐
-          │   Weighted Ensemble  │
-          │  + Confidence Score  │
-          └──────────┬──────────┘
-                     │
-              Forensic Report
+  API / SDK / Web
+        |
+        v
+  L0 INGEST      magic bytes, streaming size limits, SHA-256            [exists]
+        |
+        +--> L1 VERIFY-THE-REAL    C2PA, CAWG, signatures               [planned]
+        +--> L2 WATERMARK ROUTER   decoders with payload checks         [planned]
+        +--> L3 PASSIVE EXPERTS    text, image, speech, video           [one experimental
+        |                                                                text heuristic]
+        +--> L4 ORCHESTRATOR       tool-calling, cited claims           [planned]
+        +--> L5 CONTEXT TIER       account, session, campaign evidence  [planned]
+        |
+        v
+  L6 CALIBRATION   conformal p-value -> e-value, OOD, abstain           [exists]
+        |
+        v
+  L7 EVIDENCE LEDGER   combines e-values, anytime-valid                 [exists]
+        |
+        v
+  L8 REPORT   band, e-value, abstain reason, versions (agd.report/1)    [exists]
+
+  Gateway (FastAPI)  [exists]        Evaluation harness (agd.eval)  [exists]
 ```
 
 ---
 
-## Detection Techniques
+## Legacy heuristics (not decision logic)
 
-### Image Forensics — 15 Techniques
-
-Pixel-level, frequency-domain, and statistical analysis to detect synthetic image artifacts.
-
-| # | Technique | Signal |
-|---|-----------|--------|
-| 1 | Pixel-Level ELA | JPEG recompression error differentials |
-| 2 | JPEG Ghost Detection | Multi-quality recompression profiling |
-| 3 | SRM Multi-Kernel (5 filters) | Camera sensor noise vs. synthetic noise |
-| 4 | DCT Blockwise Analysis | 8×8 block coefficient uniformity |
-| 5 | FFT Radial Power Spectrum | GAN spectral spikes / diffusion rolloff |
-| 6 | High-Frequency Energy Ratio | Over-smoothing detection |
-| 7 | Color Coherence | Inter-channel correlation anomalies |
-| 8 | Edge Sharpness (Sobel) | Gradient distribution irregularities |
-| 9 | Noise Floor Variance | Spatially uniform noise (synthetic) |
-| 10 | Patch-Grid Homogeneity | Local feature uniformity across blocks |
-| 11 | Chromatic Aberration Test | Missing lens dispersion effects |
-| 12 | Bit-Plane Analysis | LSB entropy patterns |
-| 13 | Histogram Gap Detection | Unnatural intensity quantization |
-| 14 | Texture Complexity (LBP) | Local Binary Pattern diversity |
-| 15 | Global Statistical Fingerprint | Per-channel skewness and kurtosis |
-
-<p align="center">
-  <img src="docs/figures/ela_comparison.png" alt="ELA Comparison" width="680"/>
-  <br/>
-  <sub>Figure 2. Error Level Analysis — authentic photograph (varied response) vs. AI-generated image (uniform response)</sub>
-</p>
-
-### Text Forensics — 12 Techniques
-
-Token-level and document-level analysis to identify machine-generated prose.
-
-| # | Technique | Signal |
-|---|-----------|--------|
-| 1 | Token-by-Token Perplexity | RoBERTa log-probability per 50-token chunk |
-| 2 | Sentence-Level RoBERTa | Per-sentence AI probability score |
-| 3 | Sliding-Window Entropy | Vocabulary diversity variation |
-| 4 | Burstiness Profile | Sentence length regularity (CV, skew, kurtosis) |
-| 5 | N-Gram Repetition Heatmap | Bigram / trigram / quadgram overlap |
-| 6 | Vocabulary Fingerprinting | Zipf's law deviation, type-token ratio |
-| 7 | Stylometric Features | Word length, punctuation density, case ratios |
-| 8 | Perplexity Proxy | Word frequency rank distribution |
-| 9 | Positional Entropy | Entropy variation across document sections |
-| 10 | Function Word Analysis | Formal marker density ("furthermore", "moreover") |
-| 11 | Transition Density | AI transition phrase frequency |
-| 12 | Sentence Starter Diversity | Opening word repetition patterns |
-
-<p align="center">
-  <img src="docs/figures/text_detection_visualization.png" alt="Text Detection Visualization" width="680"/>
-  <br/>
-  <sub>Figure 3. Per-sentence scoring with full metric breakdown</sub>
-</p>
-
-### Audio Forensics — 4 Techniques
-
-`agd-audio` detects TTS vocoder artifacts via MFCC extraction, LFCC analysis, Spectral Flux profiling, and Zero-Crossing Rate statistics.
-
-### Video Forensics — 4 Techniques
-
-`agd-video` isolates AI-manipulated frames through temporal frame difference energy, gradient-based motion consistency, spatial frequency consistency, and color histogram temporal stability.
-
----
-
-## Benchmark Results
-
-Evaluated on 500+ samples drawn from the HC3 dataset (text) and the CIFAKE image subset (image). AGD is compared against published detection baselines.
-
-<p align="center">
-  <img src="docs/figures/benchmark_plot_sota.png" alt="Benchmark Results" width="640"/>
-  <br/>
-  <sub>Figure 4. F1-Score comparison — AGD vs. published detector baselines</sub>
-</p>
-
-| Detector | Modality | Techniques | Interpretable | FPR |
-|----------|----------|:----------:|:-------------:|:---:|
-| **AGD** | Text + Image + Audio + Video | **27+** | **Yes — full breakdown** | Low |
-| GPTZero | Text | 1 (proprietary) | No | Medium |
-| ZeroGPT | Text | 1 (proprietary) | No | High |
-| CIFAKE CNN | Image | 1 (EfficientNet) | No | Low |
-| DetectGPT | Text | 1 (perturbation) | Partial | Medium |
-
-### Audio & Video Forensic Validation
-
-To move beyond synthetic mock data, AGD is validated against **Real-World Internet Streams** through `tools/media_benchmark.py`. This pipeline bypasses static datasets to test the heuristics against live, compressed physical media.
-
-| Modality | Data Source | Heuristic Target | Result |
-|----------|-------------|------------------|--------|
-| **Audio** | [Kozco Acoustic](https://www.kozco.com/tech/LRMonoPhase4.wav) | LFCC / Spectral Flux | **Detected** — Isolated TTS monotonicity vs human resonance |
-| **Video** | [Wikimedia Commons](https://upload.wikimedia.org/wikipedia/commons/2/2c/Rotating_earth_%28large%29.gif) | Temporal Consistency | **Detected** — Triggered on simulated macro-block artifacts |
-
-<p align="center">
-  <img src="docs/figures/audio_benchmark_plot.png" alt="Audio Benchmark" width="480"/>
-  <img src="docs/figures/video_benchmark_plot.png" alt="Video Benchmark" width="480"/>
-  <br/>
-  <sub>Figure 5. Real-world benchmark activations — Audio (Spectral Stability) and Video (Temporal Bridging)</sub>
-</p>
-
-A comprehensive, research-grade diagnostic paper including raw waveforms and frame-by-frame analysis is available at `docs/reports/AGD_Media_Forensics_Report.docx`.
+The AGD 2.x modules in `modules/` (text, image, audio, video) and the engines
+`modules/deep_image_forensics.py` and `modules/deep_text_forensics.py` contain a set of
+hand-written image and text heuristics (ELA, JPEG ghost, SRM filters, DCT and FFT statistics,
+perplexity proxies, burstiness, stylometry and others). These are **unvalidated features**.
+In the audit they were shown to track file format and processing rather than generation. They
+are not used by the AGD 3.0 gateway and must not be read as detectors. Their documentation and
+benchmark scripts are kept for history only (see `legacy/README.md`).
 
 ---
 
 ## Quick Start
 
-**Requirements:** Python 3.9+
+**Requirements:** Python 3.11+
 
 ```bash
-# Install dependencies
-pip install fastapi pydantic numpy transformers scipy pillow \
-            scikit-learn pandas python-docx matplotlib requests uvicorn
+# Install the package with development tools
+pip install -e ".[dev]"
 
-# Run the Ultra-Deep Benchmark (27 techniques, full diagnostic output)
-python tools/ultra_benchmark.py
+# Run the test suite and the linter
+python -m pytest
+ruff check agd tests/agd
 
-# Run the SOTA Benchmark (500 samples, comparative evaluation)
-python tools/mass_benchmark_sota.py
+# Build a frozen human-null calibration from a human manifest (JSONL, hash-pinned)
+python -m agd.eval calibrate --expert heuristic-text --manifest human.jsonl \
+    --domain text:en:general --corpus-id my-human-corpus --frozen-at 2026-12-01 \
+    --out calibrations/
 
-# Run the Media Forensic Benchmark (audio/video streams)
-python tools/media_benchmark.py
+# Evaluate the expert on a labelled test manifest against that calibration
+python -m agd.eval run --expert heuristic-text --manifest test.jsonl \
+    --calibration calibrations/heuristic-text__text-en-general.json --out reports/eval.json
 
-# Generate the Official Research Paper (DOCX)
-python tools/generate_research_paper.py
-
-# Start an individual module
-uvicorn modules.agd-text.main:app --port 8001
+# Start the gateway on port 8000
+uvicorn core.main:app --port 8000
 ```
 
-**Docker (full stack):**
+Each manifest line needs `id`, `sha256`, `label` (`human` or `ai`), `domain` and `source`, plus
+exactly one of `text` or `path`. The harness fails loudly on missing or mismatched data and
+never substitutes placeholders. `calibrate` drops human items the gateway would abstain on as
+too short (fewer than 150 words for text), records that minimum in the calibration file, and
+refuses to overwrite an existing calibration file unless `--force` is given. `run` applies the
+same filter and reports how many items it dropped, the human flag rate with a Clopper-Pearson
+95% upper bound, and whether `AI_EVIDENCE` is reachable with the calibration size.
+
+**Docker:**
 
 ```bash
 docker compose up
 ```
 
-This starts the Orchestrator (port 8000), all four detection modules (ports 8001–8004), Redis, and the web interface (port 3000).
+This builds the root `Dockerfile` and starts the gateway on port 8000, mounting
+`./calibrations` read-only. The container runs as an unprivileged user and has a health check
+on `/v1/health`.
 
 ---
 
@@ -205,38 +168,24 @@ This starts the Orchestrator (port 8000), all four detection modules (ports 8001
 
 ```
 .
+├── agd/                            # AGD 3.0 package
+│   ├── ingest/                     # magic-byte sniffing, size limits
+│   ├── core/                       # calibration, e-values, ledger, abstention, report
+│   ├── experts/                    # Expert protocol, registry, heuristic text expert
+│   ├── gateway/                    # FastAPI app and evidence pipeline
+│   └── eval/                       # manifests, metrics, harness, CLI
+├── core/main.py                    # entry point: uvicorn core.main:app
+├── calibrations/                   # frozen human-null calibrations
+├── models/registry.json            # expert registry (status: planned / experimental / measured)
+├── tests/agd/                      # test suite
 ├── docs/
-│   ├── figures/                    # Benchmark plots and detection visualizations
-│   │   ├── detection_pipeline.png
-│   │   ├── ela_comparison.png
-│   │   ├── text_detection_visualization.png
-│   │   ├── benchmark_plot_sota.png
-│   │   ├── audio_benchmark_plot.png
-│   │   └── video_benchmark_plot.png
-│   ├── reports/                    # Generated DOCX reports and CSV data
-│   │   ├── AGD_Official_Research_Paper.docx
-│   │   ├── AGD_UltraDeep_Report.docx
-│   │   ├── AGD_Media_Forensics_Report.docx
-│   │   └── benchmark_results_sota.csv
-│   └── agd_logo.png
-├── modules/
-│   ├── agd-text/main.py            # RoBERTa + 4-heuristic ensemble
-│   ├── agd-image/main.py           # ELA + FFT + SRM + color ensemble
-│   ├── agd-audio/main.py           # MFCC + LFCC + Spectral Flux + ZCR
-│   ├── agd-video/main.py           # Frame diff + motion + frequency
-│   ├── deep_image_forensics.py     # 15-technique image engine
-│   └── deep_text_forensics.py      # 12-technique text engine
-├── tools/
-│   ├── ultra_benchmark.py          # Full 27-technique evaluation
-│   ├── mass_benchmark_sota.py      # 500-sample SOTA benchmark
-│   ├── media_benchmark.py          # Audio/video real-world validation
-│   └── generate_research_paper.py
-├── tests/
-│   ├── data/                       # Test samples (text, images)
-│   └── results/                    # Raw output logs
-├── core/                           # Orchestrator API gateway
+│   ├── superpowers/                # AGD 3.0 spec and plans
+│   └── reports/                    # audit (current) and legacy reports (history only)
+├── legacy/tools/                   # AGD 2.x benchmark scripts, invalid, history only
+├── modules/                        # AGD 2.x heuristic modules, legacy
+├── Dockerfile
 ├── docker-compose.yml
-├── requirements.txt
+├── pyproject.toml
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -247,17 +196,28 @@ This starts the Orchestrator (port 8000), all four detection modules (ports 8001
 
 ## Design Principles
 
-**1. Transparency over black-box accuracy.**
-Every technique produces a named, interpretable score. Auditors receive a breakdown, not a verdict.
+**1. Evidence, not verdicts.**
+Every expert produces a calibrated e-value. Output is a band with a reason, never a bare
+"AI" or "human".
 
-**2. Multi-signal resilience.**
-An adversarial modification that defeats one technique leaves the remaining detectors active. There is no single attack surface.
+**2. No "human" label without authentic provenance.**
+A low score means `NO_EVIDENCE`. Only verified provenance can establish authenticity, and it
+is reported separately.
 
-**3. Confidence calibration.**
-Borderline samples are flagged as uncertain rather than forced into a binary classification.
+**3. Frozen human null.**
+Each expert version and domain is calibrated on a timestamped human corpus. An uncalibrated
+domain abstains, and so does a calibration made for a different expert version. There is no
+silent fallback.
 
-**4. Modality agnostic.**
-The same ensemble framework handles text, image, audio, and video through purpose-built specialized modules.
+**4. Abstention is a valid answer.**
+The system declines to judge when the domain is uncalibrated, the input is too short, or the
+input is out of distribution.
+
+**5. Reproducible and honest about measurement.**
+Loaders fail loudly. Reports record the expert and normalization versions, the calibration
+corpus id, and the content hash of the calibration file used
+(`calibration_sha256:<expert>:<domain>` in `versions`). Nothing is claimed that
+`python -m agd.eval` has not measured.
 
 ---
 

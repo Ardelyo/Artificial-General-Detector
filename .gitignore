@@ -33,3 +33,13 @@ dist/
 .next/
 out/
 build/
+
+# Tooling caches / Office lock files
+~$*
+.pytest_cache/
+.ruff_cache/
+
+# Calibration artifacts (generated)
+calibrations/*.json
+!calibrations/.gitkeep
+*.egg-info/

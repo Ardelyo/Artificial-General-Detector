@@ -1,5 +1,7 @@
 # AGD Media Forensics: Theoretical and State-of-the-Art Alignments
 
+> **Notice:** this document describes the legacy AGD 2.x heuristics; its figures were not validated. See [the audit](reports/AGD_Audit_and_General_Detector_Concept.md).
+
 While much of the open-source detection industry focuses exclusively on LLM text or simple Image CNNs, AGD treats **Audio** and **Video** as equally critical orthogonal modalities.
 
 This document outlines how the `agd-audio` and `agd-video` heuristic engines benchmark against current State-of-the-Art (SOTA) research.

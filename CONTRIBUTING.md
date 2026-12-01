@@ -1,5 +1,7 @@
 # Contributing to AGD
 
+> **Notice:** this document describes the legacy AGD 2.x heuristics; its figures were not validated. See [the audit](docs/reports/AGD_Audit_and_General_Detector_Concept.md).
+
 Thank you for your interest in contributing to the Artificial General Detector (AGD) project!
 
 ## How to Contribute
@@ -33,6 +35,20 @@ Open a GitHub Issue with:
 - Steps to reproduce.
 - Expected vs. actual behavior.
 - Python version and OS.
+
+## AGD 3.0 development
+
+The sections above describe the legacy 2.x layout. Current work happens in the `agd/` package:
+
+```bash
+pip install -e ".[dev]"
+python -m pytest            # tests live in tests/agd/
+ruff check agd tests/agd    # line length 100
+```
+
+The design is in [the spec](docs/superpowers/specs/2026-12-01-agd-3-system-design.md) and the
+plan under `docs/superpowers/plans/`. Do not publish accuracy figures that were not produced by
+`python -m agd.eval`. The old benchmark scripts live in `legacy/` and are not valid evidence.
 
 ---
 *Maintained by OurCreativity (Admin: Ardelyo)*

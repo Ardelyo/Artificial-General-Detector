@@ -1,5 +1,7 @@
 # AGD Usage Tutorial
 
+> **Notice:** this document describes the legacy AGD 2.x heuristics; its figures were not validated. See [the audit](docs/reports/AGD_Audit_and_General_Detector_Concept.md).
+
 Welcome to the Artificial General Detector (AGD). This tutorial covers how to run the web interface, directly query the API, and run the underlying forensic benchmarks.
 
 ---
