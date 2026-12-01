@@ -6,6 +6,7 @@ function validates its input and raises ``ValueError`` rather than returning a d
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
 import numpy as np
@@ -83,3 +84,49 @@ def bootstrap_ci(
     tail = (1.0 - level) / 2.0
     lo, hi = np.quantile(values, [tail, 1.0 - tail])
     return float(lo), float(hi)
+
+
+def _binom_cdf(k: int, n: int, p: float) -> float:
+    """P(X <= k) for X ~ Binomial(n, p), summed in log space (no overflow for large n)."""
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    log_p, log_q = math.log(p), math.log1p(-p)
+    lg_n = math.lgamma(n + 1)
+    return min(
+        1.0,
+        math.fsum(
+            math.exp(
+                lg_n - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * log_p + (n - i) * log_q
+            )
+            for i in range(k + 1)
+        ),
+    )
+
+
+def clopper_pearson_upper(k: int, n: int, confidence: float = 0.95) -> float:
+    """Upper end of the two-sided exact (Clopper-Pearson) interval for a binomial rate.
+
+    Solves P(X <= k; n, p) = (1 - confidence) / 2 for p by bisection on the exact binomial
+    CDF. For k = 0 this is 1 - ((1 - confidence) / 2) ** (1 / n); for k = n it is 1.
+    """
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (k, n)):
+        raise TypeError("k and n must be integers")
+    if n < 1 or not 0 <= k <= n:
+        raise ValueError("need n >= 1 and 0 <= k <= n")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be in (0, 1)")
+    if k == n:
+        return 1.0
+    tail = (1.0 - confidence) / 2.0
+    lo, hi = k / n, 1.0  # cdf(lo) >= 1/2 > tail (binomial median), cdf(hi) = 0 < tail
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        if mid in (lo, hi):
+            break
+        if _binom_cdf(k, n, mid) > tail:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0

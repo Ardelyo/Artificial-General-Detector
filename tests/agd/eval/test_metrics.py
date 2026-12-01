@@ -73,3 +73,49 @@ def test_bootstrap_ci_resamples_keep_both_classes():
 def test_bootstrap_ci_validates(kwargs):
     with pytest.raises(ValueError):
         bootstrap_ci(auroc, [0, 1], [0.1, 0.9], **kwargs)
+
+
+# ---- Clopper-Pearson upper bound -------------------------------------------------------------
+
+import math
+
+from agd.eval.metrics import clopper_pearson_upper
+
+
+def _brute_upper(k, n, alpha=0.05):
+    """Reference: bisection on the exact binomial CDF computed with math.comb."""
+    def cdf(p):
+        return sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+    lo, hi = k / n, 1.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if cdf(mid) > alpha / 2:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def test_clopper_pearson_zero_of_100():
+    assert clopper_pearson_upper(0, 100) == pytest.approx(1 - 0.025 ** (1 / 100), rel=1e-9)
+    assert clopper_pearson_upper(0, 100) == pytest.approx(0.0362, abs=1e-4)
+
+
+@pytest.mark.parametrize("k,n", [(5, 100), (1, 10), (17, 300), (50, 100), (99, 100)])
+def test_clopper_pearson_matches_brute_force(k, n):
+    assert clopper_pearson_upper(k, n) == pytest.approx(_brute_upper(k, n), abs=1e-9)
+
+
+def test_clopper_pearson_known_value_and_edges():
+    assert clopper_pearson_upper(5, 100) == pytest.approx(0.1128, abs=1e-3)
+    assert clopper_pearson_upper(100, 100) == 1.0
+    assert clopper_pearson_upper(0, 100, confidence=0.90) < clopper_pearson_upper(0, 100)
+    big = clopper_pearson_upper(3, 200_000)
+    assert 3 / 200_000 < big < 1e-4
+
+
+@pytest.mark.parametrize("k,n,conf", [(-1, 10, 0.95), (11, 10, 0.95), (0, 0, 0.95),
+                                      (1, 10, 0.0), (1, 10, 1.0), (1.5, 10, 0.95)])
+def test_clopper_pearson_rejects_bad_input(k, n, conf):
+    with pytest.raises((ValueError, TypeError)):
+        clopper_pearson_upper(k, n, confidence=conf)
