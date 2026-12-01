@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import hashlib
 import json
 import math
@@ -266,9 +267,12 @@ class HumanNullCalibrator:
             "min_units": self.min_units,
         }
 
-    @property
+    @functools.cached_property
     def content_sha256(self) -> str:
-        """Canonical content hash, identical to the `content_sha256` field save() writes."""
+        """Canonical content hash, identical to the `content_sha256` field save() writes.
+
+        Cached: the instance is frozen, and the gateway reports it on every request.
+        """
         return _canonical_sha256(self._payload())
 
     def save(self, path: Path) -> None:

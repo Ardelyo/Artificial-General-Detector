@@ -22,6 +22,13 @@ from agd.gateway.settings import Settings
 from agd.ingest.limits import PayloadTooLarge, read_limited
 from agd.ingest.sniff import sniff_modality
 
+DEFAULT_TEXT_DOMAIN = "text:en:general"
+
+
+def defaulted_domain_limitation(domain: str) -> str:
+    return f"domain defaulted to {domain}"
+
+
 # Slack for multipart framing (boundaries, part headers, form fields) on top of the file bytes.
 MULTIPART_OVERHEAD = 65536
 FILE_PATH = "/v1/analyze/file"
@@ -122,7 +129,8 @@ class TextRequest(BaseModel):
             raise ValueError("text must be valid Unicode (no lone surrogates)") from None
         return v
 
-    domain: str = Field(default="text:en:general", pattern=DOMAIN_PATTERN)
+    # None (omitted or null) means DEFAULT_TEXT_DOMAIN, flagged in the report's limitations.
+    domain: str | None = Field(default=None, pattern=DOMAIN_PATTERN)
 
 
 def create_app(
@@ -193,13 +201,17 @@ def create_app(
             or len(body.text.encode("utf-8")) > settings.max_upload_bytes
         ):
             raise HTTPException(status_code=413, detail="payload too large")
+        domain = body.domain if body.domain is not None else DEFAULT_TEXT_DOMAIN
         return analyze_payload(
             body.text,
             modality=Modality.TEXT,
-            domain=body.domain,
+            domain=domain,
             registry=registry,
             store=store,
             settings=settings,
+            limitations=(
+                [defaulted_domain_limitation(domain)] if body.domain is None else None
+            ),
         )
 
     @app.post(FILE_PATH, response_model=Report)
@@ -226,14 +238,19 @@ def create_app(
         modality = sniff_modality(payload[:64])
         if not payload or modality == Modality.UNKNOWN:
             raise HTTPException(status_code=415, detail="unsupported or unrecognised file type")
+        limitations: list[str] | None = None
+        if domain is None:
+            domain = f"{modality.value}:en:general"
+            limitations = [defaulted_domain_limitation(domain)]
         return await run_in_threadpool(
             analyze_payload,
             payload,
             modality=modality,
-            domain=domain if domain is not None else f"{modality.value}:en:general",
+            domain=domain,
             registry=registry,
             store=store,
             settings=settings,
+            limitations=limitations,
         )
 
     return app

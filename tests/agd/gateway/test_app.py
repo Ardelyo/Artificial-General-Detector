@@ -229,3 +229,28 @@ def test_tampered_domain_calibration_makes_domain_uncalibrated(tmp_path):
     assert h["rejected_calibrations"] == ["heuristic-text__text-en-general.json"]
     r = c.post("/v1/analyze/text", json={"text": LONG, "domain": "text:en:general"}).json()
     assert r["band"] == "ABSTAINED" and r["abstain_reasons"] == ["uncalibrated_domain"]
+
+
+
+# ---- final review: default domain is flagged ----
+
+DEFAULTED = "domain defaulted to text:en:general"
+
+
+def test_text_without_domain_is_flagged_as_defaulted(tmp_path):
+    c = client(calibrated_dir(tmp_path))
+    r = c.post("/v1/analyze/text", json={"text": LONG}).json()
+    assert r["domain"] == "text:en:general" and DEFAULTED in r["limitations"]
+    r = c.post("/v1/analyze/text", json={"text": LONG, "domain": None}).json()
+    assert r["domain"] == "text:en:general" and DEFAULTED in r["limitations"]
+    r = c.post("/v1/analyze/text", json={"text": LONG, "domain": "text:en:general"}).json()
+    assert DEFAULTED not in r["limitations"]
+
+
+def test_file_without_domain_is_flagged_as_defaulted(tmp_path):
+    c = client(calibrated_dir(tmp_path))
+    r = c.post("/v1/analyze/file", files={"file": ("a", b"OggS" + b"0" * 20, "audio/ogg")}).json()
+    assert "domain defaulted to audio:en:general" in r["limitations"]
+    r = c.post("/v1/analyze/file", data={"domain": "audio:en:general"},
+               files={"file": ("a", b"OggS" + b"0" * 20, "audio/ogg")}).json()
+    assert not any(lim.startswith("domain defaulted") for lim in r["limitations"])

@@ -65,10 +65,12 @@ def test_calibrated_text_report_fields(tmp_path):
     assert r.content_sha256 == sha and r.job_id == sha[:16] + "-text:en:general"
     assert r.e_value is not None and r.abstain_reasons == []
     assert r.evidence[0].p_value is not None and r.evidence[0].e_value == r.e_value
+    cal = HumanNullCalibrator.load(tmp_path / "heuristic-text__text-en-general.json")
     assert r.versions == {
         "heuristic-text": "0.1.0",
         "normalization": NORMALIZATION_VERSION,
         "calibration:heuristic-text:text:en:general": "unit-human",
+        "calibration_sha256:heuristic-text:text:en:general": cal.content_sha256,
     }
 
 def test_text_hash_is_of_normalized_text(tmp_path):
@@ -134,3 +136,119 @@ def test_analyze_payload_never_raises_on_lone_surrogate(tmp_path):
                         domain="text:en:general", registry=registry(),
                         store=make_store(tmp_path), settings=Settings())
     assert len(r.content_sha256) == 64
+
+
+# ---- final-review fixes ----------------------------------------------------------------------
+
+from agd.core.evalue import p_to_e
+
+
+class Toy:
+    """Deterministic expert: score = number of words / 1000."""
+
+    modality, status = Modality.TEXT, "experimental"
+
+    def __init__(self, version="1.0", expert_id="toy", output_version=None):
+        self.expert_id, self.version = expert_id, version
+        self.output_version = output_version if output_version is not None else version
+
+    def analyze(self, payload):
+        from agd.core.evidence import ExpertOutput
+        n = len(str(payload).split())
+        return ExpertOutput(expert_id=self.expert_id, expert_version=self.output_version,
+                            raw_score=n / 1000, n_units=n)
+
+
+def toy_store(tmp_path, version="1.0", min_units=1, n=250):
+    HumanNullCalibrator.fit([i / 1e6 for i in range(n)], expert_id="toy", expert_version=version,
+        domain="text:en:general", corpus_id="toy-human", frozen_at="2026-12-01",
+        item_sha256={f"{i:064x}" for i in range(n)}, min_units=min_units).save(
+        tmp_path / "toy__text-en-general.json")
+    store = CalibrationStore(tmp_path)
+    assert store.load_all() == []
+    return store
+
+
+def toy_reg(expert):
+    reg = ExpertRegistry(); reg.register(expert); return reg
+
+
+@pytest.mark.parametrize("expert", [Toy("2.0"), Toy("1.0", output_version="2.0")])
+def test_calibration_for_other_expert_version_is_not_used(tmp_path, caplog, expert):
+    store = toy_store(tmp_path, version="1.0")
+    with caplog.at_level(logging.WARNING):
+        r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                            registry=toy_reg(expert), store=store, settings=Settings())
+    assert r.band.value == "ABSTAINED" and r.e_value is None
+    assert r.abstain_reasons == [AbstainReason.UNCALIBRATED_DOMAIN]
+    assert not any(k.startswith("calibration") for k in r.versions)
+    assert any(rec.levelno == logging.WARNING and "toy" in rec.getMessage()
+               for rec in caplog.records)
+
+
+def test_calibration_for_other_expert_id_in_output_is_not_used(tmp_path):
+    store = toy_store(tmp_path)
+
+    class Liar(Toy):
+        def analyze(self, payload):
+            return super().analyze(payload).model_copy(update={"expert_id": "other"})
+
+    r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Liar()), store=store, settings=Settings())
+    assert r.abstain_reasons == [AbstainReason.UNCALIBRATED_DOMAIN]
+
+
+def test_matching_version_is_used_and_marked_marginal(tmp_path):
+    r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=toy_store(tmp_path), settings=Settings())
+    assert r.e_value is not None and r.evidence[0].p_mode == "marginal"
+
+
+def test_abstained_item_has_no_p_mode(tmp_path):
+    r = analyze_payload("short", modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=toy_store(tmp_path), settings=Settings())
+    assert r.evidence[0].p_mode is None
+
+
+def test_calibrator_min_units_is_enforced_by_gateway(tmp_path):
+    store = toy_store(tmp_path, min_units=400)
+    text = " ".join(["w"] * 399)
+    r = analyze_payload(text, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=store, settings=Settings())
+    assert r.abstain_reasons == [AbstainReason.TOO_SHORT]
+    r = analyze_payload(text + " w", modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=store, settings=Settings())
+    assert r.abstain_reasons == [] and r.e_value is not None
+
+
+def test_max_attainable_e_limitation_and_calibration_hash(tmp_path):
+    store = toy_store(tmp_path, n=250)
+    r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=store, settings=Settings())
+    max_e = p_to_e(1 / 251)
+    expected = (f"Max attainable single-item E with this calibration (n=250) is {max_e:.3g}; "
+                "AI_EVIDENCE needs n >= 8111 and STRONG_AI_EVIDENCE requires accumulation "
+                "across units")
+    assert expected in r.limitations and r.limitations.count(expected) == 1
+    cal = store.get("toy", "text:en:general")
+    assert r.versions["calibration_sha256:toy:text:en:general"] == cal.content_sha256
+    assert r.versions["toy"] == "1.0"
+
+
+def test_no_max_e_limitation_without_calibrator(tmp_path):
+    r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=CalibrationStore(tmp_path),
+                        settings=Settings())
+    assert not any(lim.startswith("Max attainable") for lim in r.limitations)
+
+
+def test_extra_limitations_are_passed_through(tmp_path):
+    r = analyze_payload(TEXT, modality=Modality.TEXT, domain="text:en:general",
+                        registry=toy_reg(Toy()), store=toy_store(tmp_path), settings=Settings(),
+                        limitations=["domain defaulted to text:en:general"])
+    assert r.limitations[0] == "domain defaulted to text:en:general"
+    r = analyze_payload(b"\x89PNG\r\n\x1a\n", modality=Modality.IMAGE,
+                        domain="image:en:general", registry=toy_reg(Toy()),
+                        store=CalibrationStore(tmp_path), settings=Settings(),
+                        limitations=["x"])
+    assert r.limitations == ["x"]

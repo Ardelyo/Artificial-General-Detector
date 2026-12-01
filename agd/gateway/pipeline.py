@@ -6,7 +6,8 @@ import hashlib
 import logging
 
 from agd.core.abstention import AbstentionPolicy
-from agd.core.calibration import CalibrationStore
+from agd.core.calibration import CalibrationStore, HumanNullCalibrator
+from agd.core.evalue import p_to_e
 from agd.core.evidence import AbstainReason, EvidenceItem, Modality, Report
 from agd.core.ledger import EvidenceLedger
 from agd.core.report import build_report
@@ -18,6 +19,48 @@ from agd.gateway.settings import Settings
 logger = logging.getLogger(__name__)
 
 
+def max_e_limitation(calibrator: HumanNullCalibrator) -> str:
+    """The largest e-value one item can reach with this calibration, stated for the reader."""
+    n = len(calibrator.scores)
+    max_e = p_to_e(1.0 / (n + 1))
+    return (
+        f"Max attainable single-item E with this calibration (n={n}) is {max_e:.3g}; "
+        "AI_EVIDENCE needs n >= 8111 and STRONG_AI_EVIDENCE requires accumulation across units"
+    )
+
+
+def _matching_calibrator(
+    expert: Expert, output_expert_id: str, output_version: str, store: CalibrationStore,
+    domain: str,
+) -> HumanNullCalibrator | None:
+    """The stored calibrator, or None when it was fitted for another expert id or version.
+
+    A new expert version may score differently, so an old calibration is never reused for it:
+    the domain is then treated as uncalibrated.
+    """
+    calibrator = store.get(expert.expert_id, domain)
+    if calibrator is None:
+        return None
+    expected = (calibrator.expert_id, calibrator.expert_version)
+    if expected != (expert.expert_id, expert.version) or expected != (
+        output_expert_id,
+        output_version,
+    ):
+        logger.warning(
+            "calibration for %s@%s in domain %r does not match expert %s@%s (output %s@%s); "
+            "treating the domain as uncalibrated",
+            calibrator.expert_id,
+            calibrator.expert_version,
+            domain,
+            expert.expert_id,
+            expert.version,
+            output_expert_id,
+            output_version,
+        )
+        return None
+    return calibrator
+
+
 def _run_expert(
     expert: Expert,
     payload: bytes | str,
@@ -27,18 +70,29 @@ def _run_expert(
     store: CalibrationStore,
     policy: AbstentionPolicy,
     versions: dict[str, str],
+    limitations: list[str],
 ) -> EvidenceItem:
     """Produce one evidence item. Never raises: any failure becomes an EXPERT_ERROR item."""
     try:
         output = expert.analyze(payload)
-        calibrator = store.get(expert.expert_id, domain)
+        calibrator = _matching_calibrator(
+            expert, output.expert_id, output.expert_version, store, domain
+        )
         if calibrator is not None:
             versions[f"calibration:{expert.expert_id}:{domain}"] = calibrator.corpus_id
+            versions[f"calibration_sha256:{expert.expert_id}:{domain}"] = (
+                calibrator.content_sha256
+            )
         reason = policy.check(modality, output, calibrator)
         p_value = e_value = None
+        p_mode = None
         if reason is None:
             assert calibrator is not None  # check() abstains when there is no calibrator
             p_value, e_value = calibrator.evaluate(output.raw_score, "marginal")
+            p_mode = "marginal"
+            limitation = max_e_limitation(calibrator)
+            if limitation not in limitations:
+                limitations.append(limitation)
         return EvidenceItem(
             expert_id=expert.expert_id,
             expert_version=expert.version,
@@ -49,6 +103,7 @@ def _run_expert(
             abstained=reason,
             features=output.features,
             segments=output.segments,
+            p_mode=p_mode,
         )
     except Exception:
         # The exception text is deliberately kept out of the report (it may leak internals).
@@ -73,9 +128,12 @@ def analyze_payload(
     store: CalibrationStore,
     settings: Settings,
     policy: AbstentionPolicy | None = None,
+    limitations: list[str] | None = None,
 ) -> Report:
+    """Analyze one payload. `limitations` are caller-supplied notes put first in the report."""
     policy = policy if policy is not None else AbstentionPolicy()
     versions: dict[str, str] = {}
+    out_limitations: list[str] = list(limitations) if limitations is not None else []
     if modality == Modality.TEXT:
         text = payload if isinstance(payload, str) else payload.decode("utf-8", errors="replace")
         payload = normalize_text(text)
@@ -101,6 +159,7 @@ def analyze_payload(
             versions=versions,
             alpha_triage=settings.alpha_triage,
             alpha_decision=settings.alpha_decision,
+            limitations=out_limitations,
         )
 
     ledger = EvidenceLedger()
@@ -115,6 +174,7 @@ def analyze_payload(
             store=store,
             policy=policy,
             versions=versions,
+            limitations=out_limitations,
         )
         items.append(item)
         # Experts looking at the same item are dependent: the ledger combines them by mean.
@@ -135,4 +195,5 @@ def analyze_payload(
         versions=versions,
         alpha_triage=settings.alpha_triage,
         alpha_decision=settings.alpha_decision,
+        limitations=out_limitations,
     )
