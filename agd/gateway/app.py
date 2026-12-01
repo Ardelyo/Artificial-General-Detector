@@ -6,10 +6,12 @@ import re
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agd.core.calibration import CalibrationStore
 from agd.core.evidence import Modality, Report
@@ -41,8 +43,87 @@ def exceeds_declared_length(content_length_header: str | None, max_bytes: int) -
     return int(value) > max_bytes + MULTIPART_OVERHEAD
 
 
+class BodyLimitMiddleware:
+    """Pure-ASGI cap on POST body size for /v1/analyze/*, enforced before anything is buffered.
+
+    Starlette/FastAPI read the whole JSON body (or spool the whole multipart body to disk)
+    before a handler runs, so the cap has to sit below them. A valid Content-Length above the
+    limit is refused outright; otherwise (header absent, e.g. chunked) bytes are counted as
+    they arrive and the request is answered 413 once the limit is exceeded, after which the
+    downstream app sees a disconnect and its own response is discarded.
+    """
+
+    def __init__(self, app: ASGIApp, max_upload_bytes: int) -> None:
+        self.app = app
+        self.max_upload_bytes = max_upload_bytes
+        self.limit = max_upload_bytes + MULTIPART_OVERHEAD
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or not scope["path"].startswith("/v1/analyze/")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+        rejected = False
+
+        async def reject() -> None:
+            nonlocal rejected
+            if started or rejected:
+                rejected = True
+                return
+            rejected = True
+            await JSONResponse({"detail": "payload too large"}, status_code=413)(
+                scope, receive, send
+            )
+
+        declared = dict(scope["headers"]).get(b"content-length")
+        if exceeds_declared_length(
+            declared.decode("latin-1") if declared is not None else None, self.max_upload_bytes
+        ):
+            await reject()
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            if rejected:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:
+                    await reject()
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal started
+            if rejected:
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        await self.app(scope, limited_receive, guarded_send)
+
+
 class TextRequest(BaseModel):
     text: str
+
+    @field_validator("text")
+    @classmethod
+    def _encodable(cls, v: str) -> str:
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("text must be valid Unicode (no lone surrogates)") from None
+        return v
+
     domain: str = Field(default="text:en:general", pattern=DOMAIN_PATTERN)
 
 
@@ -65,25 +146,21 @@ def create_app(
         description="Calibrated evidence reports for AI-generated content. Not proof of origin.",
         version="3.0.0a0",
     )
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default handler echoes the offending input, which can contain characters
+        # (lone surrogates) that cannot be serialized to UTF-8; report location and message only.
+        errors = [
+            {"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()
+        ]
+        return JSONResponse({"detail": errors}, status_code=422)
+
     app.state.settings = settings
     app.state.registry = registry
     app.state.store = store
     app.state.rejected_calibrations = rejected
 
-    @app.middleware("http")
-    async def reject_oversized_upload(request: Request, call_next):
-        # Starlette spools multipart bodies to disk before the handler runs, so refuse a
-        # declared-oversized body up front. The header may be absent or false; read_limited
-        # in the handler stays authoritative.
-        if (
-            request.method == "POST"
-            and request.url.path == FILE_PATH
-            and exceeds_declared_length(
-                request.headers.get("content-length"), settings.max_upload_bytes
-            )
-        ):
-            return JSONResponse({"detail": "payload too large"}, status_code=413)
-        return await call_next(request)
+    app.add_middleware(BodyLimitMiddleware, max_upload_bytes=settings.max_upload_bytes)
 
     if settings.cors_origins:  # added last so it is outermost and decorates 413 responses too
         app.add_middleware(

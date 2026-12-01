@@ -127,3 +127,10 @@ def test_settings_bad_numeric_names_variable(var, val):
 def test_settings_rejects_inconsistent_alphas():
     with pytest.raises(ValueError):
         Settings(alpha_triage=1e-4, alpha_decision=1e-2)
+
+
+def test_analyze_payload_never_raises_on_lone_surrogate(tmp_path):
+    r = analyze_payload("hello \ud800 world " * 50, modality=Modality.TEXT,
+                        domain="text:en:general", registry=registry(),
+                        store=make_store(tmp_path), settings=Settings())
+    assert len(r.content_sha256) == 64

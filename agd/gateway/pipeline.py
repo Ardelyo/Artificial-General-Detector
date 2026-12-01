@@ -79,10 +79,10 @@ def analyze_payload(
     if modality == Modality.TEXT:
         text = payload if isinstance(payload, str) else payload.decode("utf-8", errors="replace")
         payload = normalize_text(text)
-        digest_input = payload.encode("utf-8")
+        digest_input = payload.encode("utf-8", errors="surrogatepass")
         versions["normalization"] = NORMALIZATION_VERSION
     elif isinstance(payload, str):
-        digest_input = payload.encode("utf-8")
+        digest_input = payload.encode("utf-8", errors="surrogatepass")
     else:
         digest_input = payload
     sha = hashlib.sha256(digest_input).hexdigest()

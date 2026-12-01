@@ -127,3 +127,105 @@ def test_cors_allowlist_without_credentials(tmp_path):
     assert "access-control-allow-credentials" not in r.headers
     r2 = c.get("/v1/health", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r2.headers
+
+
+# ---- fix round 1 ----
+
+import asyncio
+import json
+
+from agd.gateway.app import BodyLimitMiddleware
+
+
+def test_lone_surrogate_text_is_422_not_500(tmp_path):
+    c = client(calibrated_dir(tmp_path))
+    r = c.post("/v1/analyze/text", content='{"text": "hello \\ud800 world"}',
+               headers={"Content-Type": "application/json"})
+    assert r.status_code == 422
+
+
+def test_text_body_over_limit_is_413_before_parsing(tmp_path):
+    c = client(calibrated_dir(tmp_path), max_upload_bytes=100)
+    body = json.dumps({"text": "a" * (100 + 65536)})  # body strictly larger than max + 65536
+    r = c.post("/v1/analyze/text", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json() == {"detail": "payload too large"}
+
+
+def _multipart(payload: bytes, boundary: str = "BOUNDARY") -> bytes:
+    return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n").encode() \
+        + payload + f"\r\n--{boundary}--\r\n".encode()
+
+
+def test_chunked_upload_without_content_length_is_413_and_never_reaches_handler(
+        tmp_path, monkeypatch):
+    calls = []
+
+    async def spy(upload, max_bytes, *a, **kw):
+        calls.append(1)
+        raise AssertionError("handler must not be reached")
+
+    monkeypatch.setattr("agd.gateway.app.read_limited", spy)
+    c = client(calibrated_dir(tmp_path), max_upload_bytes=1000)
+    body = _multipart(b"\x89PNG\r\n\x1a\n" + b"0" * (1000 + 65536 + 10))
+
+    def gen():
+        for i in range(0, len(body), 4096):
+            yield body[i:i + 4096]
+
+    r = c.post("/v1/analyze/file", content=gen(),
+               headers={"Content-Type": "multipart/form-data; boundary=BOUNDARY"})
+    assert r.status_code == 413 and calls == []
+
+
+def test_at_limit_upload_still_ok_through_body_limit(tmp_path):
+    c = client(calibrated_dir(tmp_path), max_upload_bytes=1000)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 992
+    assert c.post("/v1/analyze/file", files={"file": ("a.png", png, "image/png")}).status_code == 200
+
+
+def test_body_limit_middleware_bounds_bytes_passed_downstream():
+    seen = []
+    sent = []
+
+    async def downstream(scope, receive, send):
+        while True:
+            msg = await receive()
+            if msg["type"] != "http.request":
+                break
+            seen.append(len(msg["body"]))
+            if not msg.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"late"})
+
+    fed = []
+
+    async def receive():
+        fed.append(1)
+        return {"type": "http.request", "body": b"x" * 1000, "more_body": True}
+
+    async def send(msg):
+        sent.append(msg)
+
+    mw = BodyLimitMiddleware(downstream, max_upload_bytes=1000)
+    scope = {"type": "http", "method": "POST", "path": "/v1/analyze/file", "headers": []}
+    asyncio.run(mw(scope, receive, send))
+    assert sent[0]["status"] == 413
+    assert sum(seen) <= 1000 + 65536
+    assert len(fed) < 100  # stopped reading instead of draining an endless stream
+    assert not any(m.get("body") == b"late" for m in sent)  # downstream reply suppressed
+
+
+def test_tampered_domain_calibration_makes_domain_uncalibrated(tmp_path):
+    d = calibrated_dir(tmp_path)
+    f = d / "heuristic-text__text-en-general.json"
+    doc = json.loads(f.read_text())
+    doc["scores"][0] += 0.001  # content_sha256 deliberately NOT recomputed
+    f.write_text(json.dumps(doc))
+    c = client(d)
+    h = c.get("/v1/health").json()
+    assert h["status"] == "degraded" and h["calibrations"] == 0
+    assert h["rejected_calibrations"] == ["heuristic-text__text-en-general.json"]
+    r = c.post("/v1/analyze/text", json={"text": LONG, "domain": "text:en:general"}).json()
+    assert r["band"] == "ABSTAINED" and r["abstain_reasons"] == ["uncalibrated_domain"]
