@@ -131,3 +131,19 @@ def test_policy_ood_skipped_without_embedding_or_detector():
     assert pol.check(Modality.TEXT, out(500, None), cal_ood) is None
     assert pol.check(Modality.TEXT, out(500, [0.0]), cal_ood) is None
     assert pol.check(Modality.TEXT, out(500, [99.0]), SimpleNamespace(ood=None)) is None
+
+
+def test_too_short_uses_calibrator_min_units_when_stricter():
+    pol = AbstentionPolicy()
+    strict = SimpleNamespace(ood=None, min_units=300)
+    assert pol.check(Modality.TEXT, out(299), strict) == AbstainReason.TOO_SHORT
+    assert pol.check(Modality.TEXT, out(300), strict) is None
+    lax = SimpleNamespace(ood=None, min_units=10)  # policy minimum still applies
+    assert pol.check(Modality.TEXT, out(149), lax) == AbstainReason.TOO_SHORT
+    assert pol.check(Modality.TEXT, out(150), lax) is None
+
+
+def test_min_units_for_modality():
+    pol = AbstentionPolicy()
+    assert pol.min_units_for(Modality.TEXT) == 150
+    assert pol.min_units_for(Modality.IMAGE) == 1

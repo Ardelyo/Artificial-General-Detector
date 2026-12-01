@@ -96,6 +96,10 @@ class AbstentionPolicy:
             _DEFAULT_MIN_UNITS if min_units is None else min_units
         )
 
+    def min_units_for(self, modality: Modality) -> int:
+        """The policy's minimum unit count for a modality (1 when none is configured)."""
+        return self.min_units.get(modality, 1)
+
     def check(
         self,
         modality: Modality,
@@ -104,7 +108,9 @@ class AbstentionPolicy:
     ) -> AbstainReason | None:
         if calibrator is None:
             return AbstainReason.UNCALIBRATED_DOMAIN
-        if output.n_units < self.min_units.get(modality, 1):
+        # The calibrator may have been fitted on a stricter filter; never score below it.
+        required = max(self.min_units_for(modality), getattr(calibrator, "min_units", 1))
+        if output.n_units < required:
             return AbstainReason.TOO_SHORT
         ood = calibrator.ood
         if ood is not None and output.embedding is not None and ood.is_ood(output.embedding):

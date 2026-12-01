@@ -326,3 +326,70 @@ def test_load_rejects_nested_just_under_parse_limit_in_ood(tmp_path):
     rewrite(f, nest)  # valid hash, hostile structure; must fail closed as CalibrationError
     with pytest.raises(CalibrationError):
         HumanNullCalibrator.load(f)
+
+
+# ---- final-review fixes: min_units, domain validation, content hash, file mode --------------
+
+
+def test_min_units_defaults_to_one_and_roundtrips(tmp_path):
+    assert make().min_units == 1
+    cal = make(min_units=150)
+    f = tmp_path / "c.json"
+    cal.save(f)
+    data = json.loads(f.read_text())
+    assert data["min_units"] == 150 and data["schema"] == "agd.calibration/1"
+    loaded = HumanNullCalibrator.load(f)
+    assert loaded == cal and loaded.min_units == 150
+    assert loaded != make(min_units=149)
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, True, "150", None])
+def test_min_units_validated(bad):
+    with pytest.raises(CalibrationError):
+        make(min_units=bad)
+
+
+def test_min_units_is_covered_by_content_hash(tmp_path):
+    f = tmp_path / "c.json"
+    make(min_units=150).save(f)
+    rewrite(f, lambda d: d.update(min_units=1), rehash=False)
+    with pytest.raises(CalibrationError):
+        HumanNullCalibrator.load(f)
+
+
+def test_load_rejects_file_without_min_units(tmp_path):
+    f = tmp_path / "c.json"
+    make().save(f)
+    rewrite(f, lambda d: d.pop("min_units"))
+    with pytest.raises(CalibrationError):
+        HumanNullCalibrator.load(f)
+
+
+def test_load_rejects_invalid_min_units_with_valid_hash(tmp_path):
+    f = tmp_path / "c.json"
+    make().save(f)
+    rewrite(f, lambda d: d.update(min_units=0))
+    with pytest.raises(CalibrationError):
+        HumanNullCalibrator.load(f)
+
+
+@pytest.mark.parametrize("bad", ["../../etc/x", "a/b", "a b", "x" * 65, "text:en\n"])
+def test_domain_validated(bad):
+    with pytest.raises(CalibrationError):
+        make(domain=bad)
+
+
+def test_content_sha256_matches_saved_document(tmp_path):
+    cal = make(min_units=150)
+    f = tmp_path / "c.json"
+    cal.save(f)
+    data = json.loads(f.read_text())
+    assert cal.content_sha256 == data["content_sha256"]
+    assert HumanNullCalibrator.load(f).content_sha256 == cal.content_sha256
+    assert make(min_units=151).content_sha256 != cal.content_sha256
+
+
+def test_saved_file_is_world_readable_0644(tmp_path):
+    f = tmp_path / "c.json"
+    make().save(f)
+    assert f.stat().st_mode & 0o777 == 0o644

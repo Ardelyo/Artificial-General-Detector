@@ -24,6 +24,7 @@ from typing import Any, Literal
 import numpy as np
 
 from agd.core.abstention import KnnOOD
+from agd.core.domain import validate_domain
 from agd.core.evalue import conditional_p_value, conformal_p_value, p_to_e
 
 MIN_CALIBRATION_SIZE = 200
@@ -40,6 +41,7 @@ _PAYLOAD_KEYS = frozenset(
         "scores",
         "item_sha256",
         "ood",
+        "min_units",
     }
 )
 
@@ -74,6 +76,10 @@ class HumanNullCalibrator:
     Equality compares every field, including the OOD detector (via `KnnOOD.to_dict()`, since
     `KnnOOD` itself defines no `__eq__`); `ood` is excluded from the generated dataclass
     comparison and handled in the explicit `__eq__` below.
+
+    `min_units` records the abstention filter used when fitting: only items with at least this
+    many units were scored. The gateway abstains (too short) below it, so served items pass the
+    same filter as the calibration items (conformal validity needs exchangeable populations).
     """
 
     expert_id: str
@@ -84,6 +90,7 @@ class HumanNullCalibrator:
     scores: tuple[float, ...]
     item_sha256: frozenset[str]
     ood: KnnOOD | None = field(default=None, compare=False)
+    min_units: int = 1
 
     def __post_init__(self) -> None:
         for name in ("expert_id", "expert_version", "domain", "corpus_id", "frozen_at"):
@@ -93,6 +100,16 @@ class HumanNullCalibrator:
         for name in ("expert_id", "domain", "corpus_id"):
             if not getattr(self, name):
                 raise CalibrationError(f"{name} must be non-empty")
+        try:
+            validate_domain(self.domain)
+        except ValueError as exc:
+            raise CalibrationError(str(exc)) from exc
+        if (
+            isinstance(self.min_units, bool)
+            or not isinstance(self.min_units, int)
+            or self.min_units < 1
+        ):
+            raise CalibrationError(f"min_units must be an integer >= 1, got {self.min_units!r}")
         try:
             datetime.date.fromisoformat(self.frozen_at)
         except ValueError as exc:
@@ -146,6 +163,7 @@ class HumanNullCalibrator:
             and self.frozen_at == other.frozen_at
             and self.scores == other.scores
             and self.item_sha256 == other.item_sha256
+            and self.min_units == other.min_units
             and ood_a == ood_b
         )
 
@@ -161,6 +179,7 @@ class HumanNullCalibrator:
                 self.frozen_at,
                 self.scores,
                 self.item_sha256,
+                self.min_units,
             )
         )
 
@@ -176,6 +195,7 @@ class HumanNullCalibrator:
         frozen_at: str,
         item_sha256: Iterable[str],
         embeddings: Sequence[Sequence[float]] | None = None,
+        min_units: int = 1,
     ) -> HumanNullCalibrator:
         scores = list(scores)
         item_sha256 = list(item_sha256)
@@ -212,6 +232,7 @@ class HumanNullCalibrator:
             scores=tuple(sorted(float(s) for s in scores)),
             item_sha256=frozenset(item_sha256),
             ood=ood,
+            min_units=min_units,
         )
 
     def evaluate(
@@ -242,7 +263,13 @@ class HumanNullCalibrator:
             "scores": list(self.scores),
             "item_sha256": sorted(self.item_sha256),
             "ood": None if self.ood is None else self.ood.to_dict(),
+            "min_units": self.min_units,
         }
+
+    @property
+    def content_sha256(self) -> str:
+        """Canonical content hash, identical to the `content_sha256` field save() writes."""
+        return _canonical_sha256(self._payload())
 
     def save(self, path: Path) -> None:
         """Write the calibration atomically (temp file in the same directory, then rename)."""
@@ -258,6 +285,8 @@ class HumanNullCalibrator:
                     fh.write(text)
                     fh.flush()
                     os.fsync(fh.fileno())
+                # mkstemp creates 0600; a gateway running as another user must be able to read it.
+                os.chmod(tmp_name, 0o644)
                 os.replace(tmp_name, path)
             except BaseException:
                 with contextlib.suppress(OSError):
@@ -309,6 +338,7 @@ class HumanNullCalibrator:
             scores=tuple(payload["scores"]),
             item_sha256=frozenset(payload["item_sha256"]),
             ood=ood,
+            min_units=payload["min_units"],
         )
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -14,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agd.core.calibration import CalibrationStore
+from agd.core.domain import DOMAIN_PATTERN, validate_domain
 from agd.core.evidence import Modality, Report
 from agd.experts.heuristic_text import HeuristicTextExpert
 from agd.experts.registry import ExpertRegistry
@@ -22,8 +22,6 @@ from agd.gateway.settings import Settings
 from agd.ingest.limits import PayloadTooLarge, read_limited
 from agd.ingest.sniff import sniff_modality
 
-DOMAIN_PATTERN = r"^[A-Za-z0-9:_.-]{1,64}$"
-_DOMAIN_RE = re.compile(DOMAIN_PATTERN)
 # Slack for multipart framing (boundaries, part headers, form fields) on top of the file bytes.
 MULTIPART_OVERHEAD = 65536
 FILE_PATH = "/v1/analyze/file"
@@ -215,8 +213,11 @@ def create_app(
         raw_domain = (await request.form()).get("domain")
         if isinstance(raw_domain, str):
             domain = raw_domain
-        if domain is not None and not _DOMAIN_RE.fullmatch(domain):
-            raise HTTPException(status_code=422, detail="invalid domain")
+        if domain is not None:
+            try:
+                validate_domain(domain)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="invalid domain") from None
         try:
             payload = await read_limited(file, settings.max_upload_bytes)
         except PayloadTooLarge:
