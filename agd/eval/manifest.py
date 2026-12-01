@@ -78,7 +78,7 @@ def load_manifest(path: Path, verify: bool = True) -> list[ManifestItem]:
     seen_ids: set[str] = set()
     sha_owner: dict[str, str] = {}
 
-    for lineno, line in enumerate(raw.splitlines(), start=1):
+    for lineno, line in enumerate(raw.split("\n"), start=1):
         if not line.strip():
             continue
         where = f"{path}: line {lineno}"

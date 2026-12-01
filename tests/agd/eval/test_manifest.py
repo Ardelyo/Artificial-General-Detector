@@ -153,3 +153,36 @@ def test_absolute_path_rejected(tmp_path):
     p = write(tmp_path, [path_row(1, str(target), b"x")])
     with pytest.raises(ManifestError):
         load_manifest(p)
+
+
+def test_unicode_line_separators_in_text_roundtrip(tmp_path):
+    texts = ["a b", "a\x85b", "a\x0bb", "a\x0cb", "x y"]
+    p = tmp_path / "m.jsonl"
+    p.write_text(
+        "\n".join(json.dumps(row(i, t), ensure_ascii=False) for i, t in enumerate(texts)),
+        encoding="utf-8",
+    )
+    items = load_manifest(p)
+    assert [i.text for i in items] == texts
+    assert [i.sha256 for i in items] == [hashlib.sha256(t.encode()).hexdigest() for t in texts]
+
+
+def test_crlf_manifest_loads(tmp_path):
+    p = tmp_path / "m.jsonl"
+    p.write_bytes(
+        (json.dumps(row(1, "a")) + "\r\n" + json.dumps(row(2, "b")) + "\r\n").encode("utf-8")
+    )
+    assert len(load_manifest(p)) == 2
+
+
+def test_malformed_line_number_ignores_unicode_separators(tmp_path):
+    p = tmp_path / "m.jsonl"
+    p.write_text(
+        json.dumps(row(1, "a b"), ensure_ascii=False)
+        + "\n"
+        + json.dumps(row(2, "c\x85d"), ensure_ascii=False)
+        + "\n{not json\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ManifestError, match="line 3"):
+        load_manifest(p)
