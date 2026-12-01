@@ -1,0 +1,22 @@
+# Keep the build context to what the gateway image needs: agd/, core/, pyproject.toml.
+.git
+.github
+.superpowers
+legacy
+docs
+tests
+research_notes
+reports
+**/__pycache__
+**/*.py[cod]
+.venv
+.pytest_cache
+.ruff_cache
+*.egg-info
+**/*.docx
+**/*.png
+**/*.pdf
+**/*.wav
+**/*.gif
+# Calibrations are mounted at runtime (docker-compose.yml), never baked into the image.
+calibrations/*.json
