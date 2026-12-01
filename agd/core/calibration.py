@@ -276,7 +276,7 @@ class HumanNullCalibrator:
             raise CalibrationError(f"cannot read calibration {path}: {exc}") from exc
         try:
             data = json.loads(raw)
-        except ValueError as exc:  # JSONDecodeError subclasses ValueError
+        except (ValueError, RecursionError) as exc:  # JSONDecodeError is a ValueError
             raise CalibrationError(f"invalid JSON in {path}: {exc}") from exc
         try:
             return cls._from_document(data)

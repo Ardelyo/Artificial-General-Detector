@@ -289,3 +289,40 @@ def test_store_reload_is_idempotent_and_rejects_sorted(tmp_path):
     store = CalibrationStore(tmp_path)
     assert store.load_all() == ["b.json", "z.json"]
     assert store.load_all() == ["b.json", "z.json"] and len(store) == 1
+
+
+# ---- hostile-input regression (deeply nested JSON) ------------------------------------------
+
+_DEEP_PAYLOADS = [b"[" * 100000, b'{"a":' * 100000]
+
+
+@pytest.mark.parametrize("payload", _DEEP_PAYLOADS)
+def test_load_rejects_deeply_nested_json(tmp_path, payload):
+    f = tmp_path / "deep.json"
+    f.write_bytes(payload)
+    with pytest.raises(CalibrationError):
+        HumanNullCalibrator.load(f)
+
+
+@pytest.mark.parametrize("payload", _DEEP_PAYLOADS)
+def test_store_survives_deeply_nested_json_file(tmp_path, payload):
+    make().save(tmp_path / "ok.json")
+    (tmp_path / "deep.json").write_bytes(payload)
+    store = CalibrationStore(tmp_path)
+    assert store.load_all() == ["deep.json"]
+    assert store.get("heuristic-text", "text:en:general") is not None and len(store) == 1
+
+
+def test_load_rejects_nested_just_under_parse_limit_in_ood(tmp_path):
+    f = tmp_path / "c.json"
+    make().save(f)
+
+    def nest(d):
+        deep: object = 1
+        for _ in range(900):
+            deep = [deep]
+        d["ood"] = {"reference": deep}
+
+    rewrite(f, nest)  # valid hash, hostile structure; must fail closed as CalibrationError
+    with pytest.raises(CalibrationError):
+        HumanNullCalibrator.load(f)
