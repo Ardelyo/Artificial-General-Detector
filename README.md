@@ -40,16 +40,30 @@ image, speech and video experts, the orchestrator, and the context tier.
 ## Overview
 
 AGD 3.0 is an **evidence engine**, not an "AI or human" classifier. Each detector score is
-converted to a conformal p-value against a frozen human corpus, then to an e-value. This keeps
-the false-accusation rate at or below the chosen level alpha, however good or bad the detector
-is. A better detector only adds power. Evidence from many units is combined in a ledger.
+converted to a conformal p-value against a frozen human corpus, then to an e-value. **Provided
+the human content being judged is exchangeable with that frozen human corpus** (same population
+and domain, same text normalization, same expert version, same minimum length), this keeps the
+false-accusation rate at or below the chosen level alpha, however good or bad the detector is.
+The guarantee is marginal (on average over the draw of the calibration corpus) and does not
+hold for content from a population the corpus does not represent. A better detector only adds
+power. Evidence from many units is combined in a ledger. The ledger never multiplies e-values
+marked as marginal (which is what the gateway produces today); it averages them instead.
+
+**Calibration size limits what one item can show.** With n calibration items the smallest
+conformal p-value is 1/(n+1), so a single item can reach at most E = e(1/(n+1)): about 6.9 for
+n = 200 and 20.8 for n = 1000. `ELEVATED` (E >= 4) needs n >= 83, `AI_EVIDENCE` at the default
+alpha_triage = 0.01 needs n >= 8111, and `STRONG_AI_EVIDENCE` is never reached by a single item;
+it requires accumulation across units. Every report that uses a calibration states its maximum
+attainable single-item E in `limitations`, and `python -m agd.eval run` warns when
+`AI_EVIDENCE` is unreachable. Reported e-values are capped at 1e300 (a larger combined value is
+reported as 1e300).
 
 Results are reported as one of five bands:
 
 | Band | Meaning |
 |------|---------|
 | `STRONG_AI_EVIDENCE` | E >= 1/alpha_decision (default 10^4). Enough for a process that affects people, still with human review. |
-| `AI_EVIDENCE` | E >= 1/alpha_triage (default 10^2). Enough for triage or moderation. |
+| `AI_EVIDENCE` | E >= 1/alpha_triage (default 10^2). Enough for triage or moderation. Needs a calibration of n >= 8111 for a single item. |
 | `ELEVATED` | E >= 4. A signal worth a review. **Not** evidence. |
 | `NO_EVIDENCE` | E < 4. No evidence found at this level. **Not** a statement that the content is human. |
 | `ABSTAINED` | The system declines to judge, with a stated reason (uncalibrated domain, input too short, out of distribution). |
@@ -130,8 +144,13 @@ python -m agd.eval run --expert heuristic-text --manifest test.jsonl \
 uvicorn core.main:app --port 8000
 ```
 
-Each manifest line needs `id`, `sha256`, `label` (`human` or `ai`), `domain` and `source`. The
-harness fails loudly on missing or mismatched data and never substitutes placeholders.
+Each manifest line needs `id`, `sha256`, `label` (`human` or `ai`), `domain` and `source`, plus
+exactly one of `text` or `path`. The harness fails loudly on missing or mismatched data and
+never substitutes placeholders. `calibrate` drops human items the gateway would abstain on as
+too short (fewer than 150 words for text), records that minimum in the calibration file, and
+refuses to overwrite an existing calibration file unless `--force` is given. `run` applies the
+same filter and reports how many items it dropped, the human flag rate with a Clopper-Pearson
+95% upper bound, and whether `AI_EVIDENCE` is reachable with the calibration size.
 
 **Docker:**
 
@@ -140,7 +159,8 @@ docker compose up
 ```
 
 This builds the root `Dockerfile` and starts the gateway on port 8000, mounting
-`./calibrations` read-only.
+`./calibrations` read-only. The container runs as an unprivileged user and has a health check
+on `/v1/health`.
 
 ---
 
@@ -185,15 +205,18 @@ A low score means `NO_EVIDENCE`. Only verified provenance can establish authenti
 is reported separately.
 
 **3. Frozen human null.**
-Each expert and domain is calibrated on a timestamped human corpus. An uncalibrated domain
-abstains. There is no silent fallback.
+Each expert version and domain is calibrated on a timestamped human corpus. An uncalibrated
+domain abstains, and so does a calibration made for a different expert version. There is no
+silent fallback.
 
 **4. Abstention is a valid answer.**
 The system declines to judge when the domain is uncalibrated, the input is too short, or the
 input is out of distribution.
 
 **5. Reproducible and honest about measurement.**
-Loaders fail loudly. Reports record versions and corpus hashes. Nothing is claimed that
+Loaders fail loudly. Reports record the expert and normalization versions, the calibration
+corpus id, and the content hash of the calibration file used
+(`calibration_sha256:<expert>:<domain>` in `versions`). Nothing is claimed that
 `python -m agd.eval` has not measured.
 
 ---
