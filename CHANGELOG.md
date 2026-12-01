@@ -2,6 +2,31 @@
 
 All notable changes to AGD will be documented in this file.
 
+## [3.0.0a0] — 2026-12-01
+
+### Added
+- `agd` package: AGD 3.0 evidence engine (ingest, human-null calibration, e-values, evidence
+  ledger, abstention, report builder).
+- Gateway built on the evidence pipeline, with one experimental heuristic text expert.
+- Evaluation harness and CLI (`python -m agd.eval calibrate|run`) with fail-loud manifests,
+  bootstrap confidence intervals and leakage guards.
+- CI workflow and the `tests/agd/` suite.
+
+### Changed
+- The gateway no longer returns random scores; every result is a calibrated evidence report.
+- Benchmark and report tools moved to `legacy/tools/`; their results are not valid evidence.
+- `models/registry.json`: legacy models are marked `planned` and carry no metrics.
+
+### Removed
+- Unverified benchmark claims (README benchmark tables and figures, registry accuracy figures).
+- `tools/benchmark.py` (generated random accuracies).
+- Stale `core/Dockerfile` and `core/requirements.txt` (the root `Dockerfile` builds the gateway).
+
+### Security
+- Upload size limits enforced while streaming.
+- Magic-byte sniffing instead of trusting client MIME types.
+- CORS allow-list.
+
 ## [2.0.0] — 2026-03-16
 
 ### Added

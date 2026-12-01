@@ -1,5 +1,7 @@
 # Product Hunt Launch Kit
 
+> **Notice:** this document describes the legacy AGD 2.x heuristics; its figures were not validated. See [the audit](reports/AGD_Audit_and_General_Detector_Concept.md).
+
 This document contains everything needed to launch AGD on Product Hunt.
 
 ## The Hook
