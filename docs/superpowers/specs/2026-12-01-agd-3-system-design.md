@@ -134,7 +134,7 @@ Status autentik dari L1 dilaporkan di field terpisah, `authenticity`. Field ini 
   "authenticity": "ABSENT",
   "limitations": ["Single item: decision-grade evidence requires accumulation across units"],
   "disclaimer": "Probabilistic evidence for human review; not proof of origin. AGD never certifies content as human-made without verified provenance.",
-  "versions": {"text-probe": "1.0.0", "normalization": "nfkc-zw/1", "calibration:text-probe:text:id:academic": "corpus-id-2026-11"}
+  "versions": {"text-probe": "1.0.0", "normalization": "nfkc-zw/2", "calibration:text-probe:text:id:academic": "corpus-id-2026-11"}
 }
 ```
 

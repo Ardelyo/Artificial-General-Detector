@@ -20,6 +20,7 @@
 - Default `alpha_triage = 1e-2`, `alpha_decision = 1e-4`, ambang `ELEVATED = 4.0`, `delta = alpha / 10`.
 - `MIN_CALIBRATION_SIZE = 200`. Kalibrasi dengan n < 200 ditolak.
 - Abstain teks bila jumlah kata < 150.
+- Normalisasi teks: `NORMALIZATION_VERSION = "nfkc-zw/2"`; `normalize_text` idempoten (zero-width dihapus sebelum NFKC, diulang sampai titik tetap).
 - Batas upload default `25 * 2**20` byte.
 - Skema: laporan `"agd.report/1"`, kalibrasi `"agd.calibration/1"`.
 - Disclaimer (salin persis): `"Probabilistic evidence for human review; not proof of origin. AGD never certifies content as human-made without verified provenance."`
@@ -635,7 +636,7 @@ git commit -m "feat(ingest): add magic-byte sniffing and streaming size limits"
     - `get(expert_id: str) -> Expert`
     - `for_modality(m: Modality) -> list[Expert]`
     - `info() -> list[dict]` dengan key `expert_id`, `version`, `modality`, `status`
-  - `NORMALIZATION_VERSION = "nfkc-zw/1"`; `normalize_text(text: str) -> str` menerapkan NFKC, menghapus U+200B, U+200C, U+200D, U+2060, dan U+FEFF, lalu mengganti runtutan whitespace dengan satu spasi dan `strip`.
+  - `NORMALIZATION_VERSION = "nfkc-zw/2"`; `normalize_text(text: str) -> str` menghapus U+200B, U+200C, U+200D, U+2060, dan U+FEFF SEBELUM (dan sesudah) NFKC, lalu mengganti runtutan whitespace dengan satu spasi dan `strip`, diulang sampai titik tetap sehingga idempoten (`normalize_text(normalize_text(s)) == normalize_text(s)`).
   - `class HeuristicTextExpert` dengan `expert_id="heuristic-text"`, `version="0.1.0"`, `modality=Modality.TEXT`, `status="experimental"`.
     - `analyze(payload)` menormalisasi teks lalu menghitung empat fitur. Fungsi `compute_burstiness`, `compute_entropy`, `compute_ngram_repetition(n=2)`, dan `compute_perplexity_proxy` dipindahkan dari `modules/agd-text/main.py:48-75` ke file ini; logikanya disalin apa adanya.
     - Skor fitur sama seperti `modules/agd-text/main.py:118-120`: `cv_score = max(0, 1 − cv/0.6)`, `entropy_score = max(0, 1 − entropy/9)`, `ngram_score = clip(ngram_rep·2.5, 0, 1)`, `perp_proxy`.
